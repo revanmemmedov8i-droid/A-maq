@@ -1,6 +1,6 @@
 #!/bin/bash
 # Saytı serverdə açır, görüntü və səsi YouTube yayınına göndərir
-SITE_URL="${SITE_URL:-https://sifari-production.up.railway.app}"
+SITE_URL="${SITE_URL:-https://sifari-production.up.railway.app/}"
 RTMP_URL="${RTMP_URL:-rtmp://a.rtmp.youtube.com/live2}"
 FPS="${FPS:-24}"
 BITRATE="${BITRATE:-2500}"
