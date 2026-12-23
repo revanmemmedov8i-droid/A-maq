@@ -10,7 +10,6 @@ const CHANNEL_ID = env('CHANNEL_ID');
 const FPS = Number(env('FPS') || 24);
 const BITRATE = Number(env('BITRATE') || 2500);
 const PORT = env('PORT') || 8080;
-const RESTART_MIN = Number(env('RESTART_MINUTES') || 60);
 const DEFAULT_URL = env('SITE_URL') || 'https://sifari-production.up.railway.app';
 
 let auth = null;      // { access, refresh, expires }
@@ -19,7 +18,6 @@ let oauthState = '';
 let live = null;      // { id, procs, stopped }
 let busy = false;
 let message = '';
-let timer = null;     // saatlıq yenilənmə
 
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 const esc = s => String(s).replace(/[&<>"']/g, c => `&#${c.charCodeAt(0)};`);
@@ -63,7 +61,7 @@ async function tellSite(siteUrl, videoId) {
 // Prosesi işə salır, bağlansa yenidən açır
 function keep(session_, cmd, args, key) {
   if (session_.stopped) return;
-  const p = spawn(cmd, args, { detached: true, env: { ...process.env, DISPLAY: ':99', PULSE_SINK: 'yayim' } });
+  const p = spawn(cmd, args, { env: { ...process.env, DISPLAY: ':99', PULSE_SINK: 'yayim' } });
   session_.procs.add(p);
   const log = d => { if (cmd === 'ffmpeg') process.stdout.write(String(d).split(key).join('***')); };
   p.stdout.on('data', log);
@@ -78,7 +76,7 @@ function keep(session_, cmd, args, key) {
 function capture(s, url, rtmp, key) {
   keep(s, 'chromium', ['--no-sandbox', '--kiosk', '--no-first-run', '--disable-gpu', '--disable-dev-shm-usage',
     '--lang=az', '--disable-features=Translate,TranslateUI', '--autoplay-policy=no-user-gesture-required',
-    `--user-data-dir=/tmp/chrome-${s.id}`, '--window-position=0,0', '--window-size=1280,720', url], key);
+    '--user-data-dir=/tmp/chrome', '--window-position=0,0', '--window-size=1280,720', url], key);
   setTimeout(() => keep(s, 'ffmpeg', ['-hide_banner', '-loglevel', 'warning',
     '-thread_queue_size', '512', '-f', 'x11grab', '-draw_mouse', '0', '-framerate', String(FPS), '-video_size', '1280x720', '-i', ':99',
     '-thread_queue_size', '512', '-f', 'pulse', '-i', 'yayim.monitor',
@@ -87,7 +85,7 @@ function capture(s, url, rtmp, key) {
     '-c:a', 'aac', '-b:a', '128k', '-ar', '44100', '-f', 'flv', `${rtmp}/${key}`], key), 8000);
 }
 
-async function start(url, title, privacy, hourly) {
+async function start(url, title, privacy) {
   if (live) throw new Error('Yayım artıq açıqdır');
   const broadcast = await yt('POST', 'liveBroadcasts?part=snippet,status,contentDetails', {
     snippet: { title, scheduledStartTime: new Date().toISOString() },
@@ -102,7 +100,6 @@ async function start(url, title, privacy, hourly) {
   const info = stream.cdn.ingestionInfo;
   live = { id: broadcast.id, procs: new Set(), stopped: false };
   capture(live, url, info.ingestionAddress, info.streamName);
-  if (hourly) schedule([url, title, privacy, hourly], RESTART_MIN * 60000);
   const current = live;
   message = 'Yayın açıldı. YouTube-da 1 dəqiqəyə görünəcək.';
   // sayt açıq deyilsə, bir neçə dəfə cəhd edilir
@@ -115,33 +112,12 @@ async function start(url, title, privacy, hourly) {
   })();
 }
 
-// Vaxt tamam olanda yayını bağlayıb yenisini açır. Alınmasa, 1 dəqiqədən bir yenidən cəhd edir
-function schedule(params, delay) {
-  clearTimeout(timer);
-  timer = setTimeout(async () => {
-    if (busy) return schedule(params, 5000);
-    busy = true;
-    try {
-      await stop();
-      await sleep(5000);
-      await start(...params);
-      console.log('Yayın yeniləndi');
-    } catch (e) {
-      console.error(e.message);
-      message = `Yenidən açılmadı: ${e.message}`;
-      schedule(params, 60000);
-    }
-    busy = false;
-  }, delay);
-}
-
 async function stop() {
-  clearTimeout(timer);
   if (!live) return;
   const old = live;
   live = null;
   old.stopped = true;
-  old.procs.forEach(p => { try { process.kill(-p.pid, 'SIGKILL'); } catch {} });
+  old.procs.forEach(p => p.kill('SIGKILL'));
   await yt('POST', `liveBroadcasts/transition?broadcastStatus=complete&id=${old.id}&part=status`)
     .catch(e => console.log(e.message));
   message = 'Yayın dayandırıldı.';
@@ -161,7 +137,6 @@ function home() {
     <label>Sifariş saytının linki<input name="url" type="url" required value="${esc(DEFAULT_URL)}"></label>
     <label>Yayının adı<input name="title" maxlength="100" required value="Canlı yayım"></label>
     <label>Görünüş<select name="privacy"><option value="public">Public</option><option value="unlisted">Unlisted</option></select></label>
-    <label>Yenilənmə<select name="hourly"><option value="1">Hər ${RESTART_MIN} dəqiqədən bir bağlanıb açılsın</option><option value="">Söndürülsün</option></select></label>
     <button>▶ Yayını aç</button></form>`);
 }
 
@@ -205,7 +180,7 @@ async function handle(req, res) {
         const site = new URL(form.get('url'));
         if (site.protocol !== 'https:') throw new Error('Link https:// ilə başlamalıdır');
         await start(site.href, (form.get('title') || 'Canlı yayım').slice(0, 100),
-          form.get('privacy') === 'unlisted' ? 'unlisted' : 'public', form.get('hourly') === '1');
+          form.get('privacy') === 'unlisted' ? 'unlisted' : 'public');
       }
       if (url.pathname === '/stop') await stop();
     } catch (e) { console.error(e.message); message = e.message; }
